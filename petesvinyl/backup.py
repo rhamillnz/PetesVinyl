@@ -26,7 +26,7 @@ log = logging.getLogger("petesvinyl.backup")
 FOLDER_NAME = "PetesVinyl Backup"
 CSV_COLUMNS = ["id", "artist", "album_title", "year_pressed", "pressing_location", "label", "catalog_number",
                "condition_media", "condition_sleeve", "number_of_owners", "estimated_value", "suggested_price",
-               "state", "sold_price", "sold_platform", "sold_at"]
+               "state", "sold_price", "sold_platform", "sold_at", "genre", "style", "away_at"]
 
 
 def find_google_drive() -> Path | None:
@@ -127,7 +127,7 @@ def run_backup(kind: str = "manual") -> dict[str, Any]:
             writer = csv.DictWriter(fh, fieldnames=CSV_COLUMNS, extrasaction="ignore")
             writer.writeheader()
             for rec in db.list_records():
-                writer.writerow(rec)
+                writer.writerow({**rec, "away_at": (rec.get("away") or {}).get("name", "")})
 
         msg = (f"Backed up {n_source} record{'s' if n_source != 1 else ''} and {copied} new photo"
                f"{'s' if copied != 1 else ''} to {folder}. Copy checked: all {n_copy} records present.")

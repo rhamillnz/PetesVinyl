@@ -23,7 +23,7 @@ from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from petesvinyl import browser, cordys, library, popsike, version, activity, ai, backup, config, db, discogs, listings, publishers, valuation
+from petesvinyl import browser, cordys, genres, groups, library, popsike, version, activity, ai, backup, config, db, discogs, listings, publishers, valuation
 from petesvinyl.config import IMAGES_DIR, STATIC_DIR
 from petesvinyl.db import IMAGE_SLOTS, PLATFORMS
 
@@ -57,6 +57,7 @@ async def backup_loop() -> None:
 async def lifespan(_: FastAPI):
     IMAGES_DIR.mkdir(parents=True, exist_ok=True)
     db.connect()
+    groups.adopt_cordys_marks()   # once: records marked "at Cordy's" by older versions go into an auction
     library.safety_copy("daily", min_hours=20)   # one automatic safety copy a day, kept with the library
     task = asyncio.create_task(backup_loop())
     yield
@@ -90,6 +91,8 @@ class RecordFields(BaseModel):
     cover_issues: Optional[list[str]] = None   # seam_split, ring_wear, writing, stain, tear
     notes: Optional[str] = None
     discogs_release_id: Optional[str] = None
+    genre: Optional[str] = None
+    style: Optional[str] = None
     suggested_price: Optional[float] = None
     nz_price: Optional[float] = Field(default=None, ge=0)   # 0 clears it
 
@@ -241,7 +244,7 @@ def list_records(q: str = "", state: str = "") -> dict[str, Any]:
 
 @app.get("/api/records/{record_id}")
 def get_record(record_id: int) -> dict[str, Any]:
-    return _require(record_id)
+    return {**_require(record_id), "history": groups.history(record_id)}
 
 
 @app.post("/api/records")
@@ -288,7 +291,7 @@ def delete_record(record_id: int) -> dict[str, Any]:
 MERGE_FILL = ["artist", "album_title", "year_pressed", "original_year", "pressing_location", "label", "catalog_number",
               "barcode", "matrix_numbers", "ai_summary", "discogs_release_id", "discogs_url", "discogs_median",
               "ebay_sold_average", "popsike_median", "ai_estimate", "estimated_value", "suggested_price",
-              "valuation_notes", "valued_at", "cordys_exported_at"]
+              "valuation_notes", "valued_at", "cordys_exported_at", "genre", "style"]
 SLOT_WORDS = {"front": "Front cover", "back": "Back cover", "disc_a": "Side A label", "disc_b": "Side B label"}
 
 
@@ -356,6 +359,7 @@ def merge_records(record_id: int, body: MergeRequest) -> dict[str, Any]:
             spare(extra["path"], extra.get("label") or "Extra photo")
     updates["extra_images"] = extras
     db.update_record(record_id, updates)
+    groups.merge(record_id, body.other_id)
     db.delete_record(body.other_id)
     try:
         (IMAGES_DIR / f"record_{body.other_id}").rmdir()   # only goes if it is empty
@@ -404,7 +408,8 @@ async def identify(record_id: int) -> dict[str, Any]:
 
     matches = await discogs.search(rec)
     if matches and not rec.get("discogs_release_id"):
-        db.update_record(record_id, {"discogs_release_id": matches[0]["id"], "discogs_url": matches[0]["url"]})
+        db.update_record(record_id, {"discogs_release_id": matches[0]["id"], "discogs_url": matches[0]["url"],
+                                     "genre": matches[0].get("genre", ""), "style": matches[0].get("style", "")})
         rec = _require(record_id)
     mark_changed()
     return {"record": rec, "ai": result, "discogs_matches": matches[:8]}
@@ -442,6 +447,7 @@ async def choose_discogs_match(record_id: int, body: DiscogsMatch) -> dict[str, 
             "barcode": rec.get("barcode") or (barcodes[0] if barcodes else ""),
             "matrix_numbers": rec.get("matrix_numbers") or " / ".join(matrix[:2]),
             "discogs_url": rel.get("uri", ""),
+            **genres.from_release(rel),
         })
     except Exception as exc:  # noqa: BLE001 - keep the chosen id even if details fail
         log.warning("Could not fetch Discogs release %s: %s", body.release_id, exc)
@@ -566,6 +572,8 @@ def mark_sold(record_id: int, body: SoldRequest) -> dict[str, Any]:
     if body.platform in PLATFORMS:
         updates[f"{body.platform}_status"] = "sold"
     db.update_record(record_id, updates)
+    if rec.get("away"):
+        groups.record_sold_elsewhere(record_id, body.price, body.platform)
     mark_changed()
     return {
         "record": _require(record_id),
@@ -581,6 +589,7 @@ def mark_unsold(record_id: int) -> dict[str, Any]:
     if rec.get("sold_platform") in PLATFORMS:
         updates[f"{rec['sold_platform']}_status"] = "ended"
     db.update_record(record_id, updates)
+    groups.record_unsold(record_id)
     mark_changed()
     return _require(record_id)
 
@@ -631,6 +640,113 @@ def cordys_mark(body: CordysMark) -> dict[str, Any]:
         activity.record("Cordy's", f"{changed} records marked as {'for sale at' if body.at_cordys else 'no longer at'} Cordy's", True)
         mark_changed()
     return {"ok": True, "changed": changed}
+
+
+# --------------------------------------------------------------------------- auctions, fairs and collections
+class GroupIn(BaseModel):
+    name: str
+    kind: str = "auction"
+    code: str = ""
+    drop_off: str = ""
+    sale_date: str = ""
+    notes: str = ""
+
+
+class GroupRecords(BaseModel):
+    record_ids: list[int]
+    date: str = ""
+
+
+class CheckInItem(BaseModel):
+    record_id: int
+    outcome: str = ""             # sold / home / move / out / "" (just save the lot number)
+    price: Optional[float] = None
+    lot: Optional[str] = None
+    move_to: Optional[int] = None
+
+
+class CheckIn(BaseModel):
+    items: list[CheckInItem]
+    date: str = ""
+
+
+def _group_call(fn, *args) -> Any:
+    try:
+        result = fn(*args)
+    except groups.GroupError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    mark_changed()
+    return result
+
+
+@app.get("/api/groups")
+def groups_list() -> dict[str, Any]:
+    return {"groups": groups.list_groups(), "kinds": groups.KINDS}
+
+
+@app.post("/api/groups")
+def groups_create(body: GroupIn) -> dict[str, Any]:
+    group = _group_call(groups.save, body.model_dump())
+    activity.record("Groups", f"New {groups.KINDS[group['kind']].lower()}: {group['name']}", True)
+    return group
+
+
+@app.put("/api/groups/{group_id}")
+def groups_update(group_id: int, body: GroupIn) -> dict[str, Any]:
+    return _group_call(groups.save, body.model_dump(), group_id)
+
+
+@app.delete("/api/groups/{group_id}")
+def groups_delete(group_id: int) -> dict[str, Any]:
+    library.safety_copy("before deleting an auction, fair or collection")
+    _group_call(groups.delete, group_id)
+    return {"ok": True}
+
+
+@app.get("/api/groups/{group_id}")
+def groups_get(group_id: int) -> dict[str, Any]:
+    try:
+        group = next(g for g in groups.list_groups() if g["id"] == group_id)
+    except StopIteration:
+        raise HTTPException(404, "That auction, fair or collection isn't there any more.") from None
+    return {"group": group, "members": groups.members(group_id), "kinds": groups.KINDS}
+
+
+@app.post("/api/groups/{group_id}/add")
+def groups_add(group_id: int, body: GroupRecords) -> dict[str, Any]:
+    result = _group_call(groups.add, group_id, body.record_ids, body.date or None)
+    activity.record("Groups", f"{result['added']} records added to {groups.get(group_id)['name']}", True)
+    return result
+
+
+@app.post("/api/groups/{group_id}/remove")
+def groups_remove(group_id: int, body: GroupRecords) -> dict[str, Any]:
+    return {"removed": _group_call(groups.remove, group_id, body.record_ids)}
+
+
+@app.post("/api/groups/{group_id}/checkin")
+def groups_checkin(group_id: int, body: CheckIn) -> dict[str, Any]:
+    done = _group_call(groups.check_in, group_id, [i.model_dump() for i in body.items], body.date or None)
+    if done["sold"] or done["home"] or done["moved"]:
+        activity.record("Groups", f"{groups.get(group_id)['name']}: {done['sold']} sold, {done['home']} came home, "
+                        f"{done['moved']} moved on", True)
+    return done
+
+
+@app.get("/api/genres")
+def genres_status() -> dict[str, Any]:
+    return genres.status()
+
+
+@app.post("/api/genres/fill")
+async def genres_fill() -> dict[str, Any]:
+    mark_changed()   # so the next backup includes the genres
+    return genres.start()
+
+
+@app.post("/api/genres/stop")
+async def genres_stop() -> dict[str, Any]:
+    return genres.stop()
 
 
 @app.get("/api/cordys/file/{name}")

@@ -179,6 +179,8 @@ def _rank(results: list[dict[str, Any]], record: dict[str, Any]) -> list[dict[st
             "catno": r.get("catno"),
             "thumb": r.get("thumb") or r.get("cover_image"),
             "url": f"https://www.discogs.com{r['uri']}" if r.get("uri") else "",
+            "genre": "; ".join(r.get("genre") or []),
+            "style": ", ".join(r.get("style") or []),
         }
         for r in ranked
     ]

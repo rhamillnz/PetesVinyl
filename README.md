@@ -198,15 +198,52 @@ Pete always checks it and presses *Post* himself. Websites change their layouts,
 ## Selling at Cordy's auction
 
 **Export to Cordy's Auction** on the home page wraps up the ticked records so they can be sent to Cordy's (John Cordy Ltd,
-Auckland), who ran six record sales between 2022 and 2025. There are three styles, because we don't yet know which they prefer:
+Auckland). Start it from an auction's page (**🎁 Wrap these up for Cordy's**) and the records in that auction are ticked for you.
+The styles:
 
+- **Cordy's own template** (what they asked for): their spreadsheet, lots numbered from 1, and square photos named to match
 - **Spreadsheet and photos**: a zip with one spreadsheet row per record and all the photos numbered to match
 - **One folder per record**: a zip with each record's photos and a `description.txt`
 - **PDF catalogue**: one file with a page per record
 
 The wording follows their past lots, such as `THE BAND 'ROCK OF AGES' 2 LP MFSL 2-348`, and includes the Discogs release ID
 they list. Each record has a reference that never changes (PV0012), because Cordy's choose their own lot numbers. Suggested
-prices are left out unless you tick the box. Finished files are kept in the `Cordys exports` folder inside the library.
+prices are left out unless you tick the box. The genre goes in the description too (for example
+`Genre: Rock (Punk, New Wave)`), because buyers search by it. Finished files are kept in the `Cordys exports` folder inside
+the library.
+
+## Auctions, fairs and collections
+
+**📦 Auctions, fairs & collections** on the home page keeps track of which records are away, and where.
+
+- **Make one for each sale.** Press **➕ New auction or fair**, give it a name (for example *Cordy's February auction*), the
+  day the records leave home and the sale day. For a Cordy's auction, add its number too (like `X0039`, from the auction's
+  web address) and the app gets a button to open it on Cordy's website.
+- **Check records out.** On the home page press **☑ Select several records**, tick them, then **📦 Check out to an auction
+  or fair**. Each record can only be at one sale at a time; if it's already at another one, it's moved. The date can be
+  changed, so a fair can be entered afterwards. Records that are away show a purple badge and appear under **📦 Away**.
+- **After the sale.** Open the auction or fair. For each record that sold, type the price and press **💰 Sold**; it moves
+  to Sold. Press **🏠 Came home** for the rest (or **🏠 All … still away came home**), or **➡ Next sale** if Cordy's keep
+  it for their next auction. Type Cordy's lot numbers in the **Lot** boxes if you like. **↩ Undo** fixes a wrong press.
+- **Each record remembers its trips**: its page shows *Where it's been*, with dates, lot numbers and what happened.
+- **Collections** are your own lists, like *Keepers*. A record can be in as many as you like. Tick records and press
+  **⭐ Add to a collection**, then pick a collection from **📦 Show** on the home page to see just those.
+- Records marked "for sale at Cordy's" by older versions are put into an auction called *Cordy's auction (please add
+  the date)* the first time the new version starts. Rename it and add its dates.
+
+## Genres
+
+Each record has a **genre** (Discogs' broad ones: Rock, Electronic, Jazz…) and a **style** (Punk, New Wave, Synth-pop…).
+New records get them when the Discogs pressing is picked. For records added before this, go to **⚙️ Settings → 🎸 Genres**
+and press **Fill in genres from Discogs**. It looks them up one by one in the background (about 25 minutes for 1,000
+records) and can be stopped and started again. Records with no Discogs pressing can be given a genre by hand in
+**✏️ Change details**. On the home page, **🎸 Genre** shows one genre, and **Sort → By genre** groups the wall by genre.
+
+## Printing a list
+
+**🖨 Print a list** (home page) prints the records with their reference (PV0012), artist, title, year, genre and price,
+sorted by artist or genre. An auction or fair's page has **🖨 Print this list**, with a **Sold $____** and a **Came home**
+tick box on every row, to take along and fill in, then type into the app afterwards.
 
 ---
 
@@ -229,6 +266,8 @@ petesvinyl/
   publishers.py         TradeMe (OAuth1), eBay Inventory API, Discogs, Playwright browser helper
   backup.py             Google Drive for Desktop backup
   library.py            where the library lives, safety copies, finding and loading old libraries
+  groups.py             auctions and fairs records go away to (check out / check in), and collections
+  genres.py             genre and style from Discogs, and the background fill for older records
   currency.py           exchange rates (open.er-api.com, offline fallback)
 static/                 index.html + app.css + app.js + vinyl.ico (no frameworks, no build step)
 tools/make_icon.py      draws static/vinyl.ico and update.ico (pure Python)

@@ -64,11 +64,19 @@ def owner_line(rec: dict[str, Any]) -> str:
     return "One owner from new." if rec.get("is_first_owner") or owners == 1 else f"This copy has had {owners} owners."
 
 
+def genre_line(rec: dict[str, Any]) -> str:
+    """e.g. "Rock (Punk, New Wave)": what buyers search Cordy's for."""
+    genre, style = (rec.get("genre") or "").replace("; ", ", ").strip(), (rec.get("style") or "").strip()
+    return f"{genre} ({style})" if genre and style else genre or style
+
+
 def description(rec: dict[str, Any]) -> str:
     """The listing wording without the parts meant for private sales (postage, thanks for looking, and so on)."""
     lines = [f"{rec.get('artist') or 'Unknown artist'} - {rec.get('album_title') or 'Untitled'}",
              f"Format: {format_name(rec)}"]
     lines += [f"{label}: {value}" for label, value in listings.detail_pairs(rec) if value]
+    if genre_line(rec):
+        lines.append(f"Genre: {genre_line(rec)}")
     if rec.get("discogs_release_id"):
         lines.append(f"Discogs release: {rec['discogs_release_id']}")
     lines += ["", *listings.condition_lines(rec), owner_line(rec)]
@@ -310,7 +318,8 @@ def template_description(rec: dict[str, Any]) -> str:
              ("Catalog #", tidy(rec.get("catalog_number"))),
              ("Release ID", rec.get("discogs_release_id")),
              ("Format", format_name(rec) if int(rec.get("disc_count") or 1) > 1 else ""),
-             ("Pressed in", tidy(rec.get("pressing_location")))]
+             ("Pressed in", tidy(rec.get("pressing_location"))),
+             ("Genre", genre_line(rec))]
     lines += [f"{label}: {value}" for label, value in facts if value]
     media = listings.CONDITION_WORDS.get(rec.get("condition_media") or "VG+", rec.get("condition_media") or "")
     cover = listings.COVER_GRADE_WORDS.get(rec.get("condition_sleeve") or "VG+", rec.get("condition_sleeve") or "")

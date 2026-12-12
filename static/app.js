@@ -111,7 +111,9 @@ const COVER_CONDITIONS = [
   ["G+", "Well worn", "Noticeable wear"],
   ["G", "Rough", "Heavy wear"],
 ];
-const STATE_LABEL = { collection: "In my collection", ready: "Ready to list", for_sale: "For sale", sold: "Sold" };
+const STATE_LABEL = { collection: "In my collection", ready: "Ready to list", for_sale: "For sale", away: "Away", sold: "Sold" };
+const GENRES = ["Blues", "Brass & Military", "Children's", "Classical", "Electronic", "Folk, World, & Country", "Funk / Soul",
+  "Hip Hop", "Jazz", "Latin", "Non-Music", "Pop", "Reggae", "Rock", "Stage & Screen"];
 const STATUS_WORDS = { not_listed: "Not listed", ready: "Ready to paste", draft: "Draft saved", listed: "For sale ✅", sold: "Sold 🎉", ended: "Taken down" };
 let platformsCache = null;
 
@@ -120,6 +122,7 @@ async function getPlatforms() {
   return platformsCache;
 }
 function platformName(id) {
+  if (id === "fair") return "a record fair";
   const p = (platformsCache || []).find((x) => x.id === id);
   return p ? p.name : id;
 }
@@ -130,6 +133,7 @@ async function refreshStats() {
     $("#stats").innerHTML = `
       <div class="stat"><b>${s.total}</b><span>Records</span></div>
       <div class="stat"><b>${s.for_sale}</b><span>For sale</span></div>
+      ${s.away ? `<div class="stat"><b>${s.away}</b><span>Away</span></div>` : ""}
       <div class="stat"><b>${money(s.collection_value)}</b><span>Worth</span></div>
       <div class="stat"><b>${money(s.sold_total)}</b><span>Sold so far</span></div>`;
   } catch (_) { /* header stats are optional */ }
@@ -215,6 +219,9 @@ async function route() {
     if (parts[0] === "settings") return await renderSettings(parts[1] === "find");
     if (parts[0] === "logs") return await renderLogs();
     if (parts[0] === "cordys") return await renderCordys();
+    if (parts[0] === "groups") return await renderGroups();
+    if (parts[0] === "group" && parts[1]) return await renderGroup(Number(parts[1]));
+    if (parts[0] === "print") return await renderPrint(parts[1] ? Number(parts[1]) : null);
     if (parts[0] === "record" && parts[1]) {
       const id = Number(parts[1]);
       const page = parts[2] || "";
@@ -246,7 +253,12 @@ function stepsBar(id, current) {
 }
 
 // ------------------------------------------------------------------ HOME: the jukebox wall
-const home = { state: store.get("pv.filter", ""), band: store.get("pv.band", ""), q: "", selecting: false, picked: new Set() };
+const home = { state: store.get("pv.filter", "").replace("cordys", "away"), band: store.get("pv.band", ""), q: "", selecting: false,
+  picked: new Set(), group: "", genre: store.get("pv.genre", ""), sort: store.get("pv.sort", "artist") };
+function inGenre(r, genre) {
+  if (!genre) return true;
+  return genre === "none" ? !genresOf(r).length : genresOf(r).includes(genre);
+}
 // Records worth this much or more are the rare ones: too good for a general auction.
 const RARE_FROM = 100;
 const isRare = (r) => Number(r.suggested_price) >= RARE_FROM;
@@ -259,18 +271,26 @@ function inBand(r, band) {
 
 async function renderHome() {
   app.innerHTML = loadingHTML("Loading your records…");
-  const data = await api(`/api/records?q=${encodeURIComponent(home.q)}`);
+  const [data, groupList] = await Promise.all([api(`/api/records?q=${encodeURIComponent(home.q)}`), getGroups(true)]);
   await getPlatforms();
-  const all = data.records;
-  const counts = { "": all.length, collection: 0, ready: 0, for_sale: 0, sold: 0 };
+  if (home.group && !groupList.some((g) => g.id === Number(home.group))) home.group = "";
+  const everything = data.records;
+  const all = everything.filter((r) => (!home.group || r.group_ids.includes(Number(home.group))) && inGenre(r, home.genre));
+  const counts = { "": all.length, collection: 0, ready: 0, for_sale: 0, away: 0, sold: 0 };
   all.forEach((r) => { counts[r.state] += 1; });
   counts.collection += counts.ready;
-  const atCordys = (r) => r.cordys_status === "listed" && r.state !== "sold";
-  counts.cordys = all.filter(atCordys).length;
-  const inState = all.filter((r) => !home.state || (home.state === "cordys" ? atCordys(r) : r.state === home.state || (home.state === "collection" && r.state === "ready")));
+  const inState = all.filter((r) => !home.state || r.state === home.state || (home.state === "collection" && r.state === "ready"));
   const shown = inState.filter((r) => inBand(r, home.band));
   const bands = [["", "Any price"], ["under", `Under $${RARE_FROM}`], ["rare", `⭐ Rare: $${RARE_FROM} and over`], ["none", "No price yet"]];
-  const tabs = [["", "All"], ["collection", "In my collection"], ["for_sale", "For sale"], ["cordys", "🔨 At Cordy's"], ["sold", "Sold"]];
+  const tabs = [["", "All"], ["collection", "In my collection"], ["for_sale", "For sale"], ["away", "📦 Away"], ["sold", "Sold"]];
+  const genreCount = new Map();
+  everything.forEach((r) => genresOf(r).forEach((g) => genreCount.set(g, (genreCount.get(g) || 0) + 1)));
+  const noGenre = everything.filter((r) => !genresOf(r).length).length;
+  const genreOptions = [["", "All genres"], ...[...genreCount.keys()].sort().map((g) => [g, `${g} (${genreCount.get(g)})`]),
+    ...(noGenre ? [["none", `No genre yet (${noGenre})`]] : [])];
+  const groupOptions = [["", "All records"], ...groupList.map((g) => [String(g.id), `${KIND_ICON[g.kind]} ${g.name}`])];
+  const select = (id, label, options, value) => `<label class="home-select">${label}
+    <select id="${id}">${options.map(([v, w]) => `<option value="${esc(v)}" ${String(value) === v ? "selected" : ""}>${esc(w)}</option>`).join("")}</select></label>`;
 
   app.innerHTML = `
     <div class="home-bar">
@@ -285,9 +305,9 @@ async function renderHome() {
       <button class="btn btn-chrome btn-small" id="selAll">Tick all ${shown.length} shown</button>
       <button class="btn btn-chrome btn-small" id="selNone">Untick all</button>
       <span class="spacer"></span>
-      <button class="btn btn-small" id="selCordys">🔨 Mark as for sale at Cordy's</button>
-      <button class="btn btn-ghost btn-small" id="selOffCordys">↩ Take off Cordy's</button>
-      <div class="hint">Tap records to tick them. Use the buttons above (For sale, Under $100 and so on) to show just the ones you want first.</div>
+      <button class="btn btn-small" id="selOut">📦 Check out to an auction or fair</button>
+      <button class="btn btn-chrome btn-small" id="selCol">⭐ Add to a collection</button>
+      <div class="hint">Tap records to tick them. Use the buttons below (For sale, Under $100, a genre and so on) to show just the ones you want first.</div>
     </div>` : ""}
     <div class="home-bar">
       <div class="tabs" role="group" aria-label="Show">
@@ -299,8 +319,16 @@ async function renderHome() {
         ${bands.map(([key, label]) => `<button class="tab band ${key === "rare" ? "rare" : ""}" data-band="${key}" aria-pressed="${home.band === key}">${label} (${inState.filter((r) => inBand(r, key)).length})</button>`).join("")}
       </div>
     </div>
+    <div class="home-bar home-filters">
+      ${select("genreSel", "🎸 Genre", genreOptions, home.genre)}
+      ${select("groupSel", "📦 Show", groupOptions, home.group)}
+      ${select("sortSel", "Sort", [["artist", "Artist A–Z"], ["genre", "By genre"]], home.sort)}
+      <span class="spacer"></span>
+      <a class="btn btn-chrome btn-small" href="#/groups">📦 Auctions, fairs &amp; collections</a>
+      <a class="btn btn-chrome btn-small" href="#/print">🖨 Print a list</a>
+    </div>
     ${home.band === "rare" && shown.length ? `<p class="rare-note">⭐ These are the rare ones. Keep them out of the general auction and sell them on a specialist record site instead.</p>` : ""}
-    ${shown.length ? jukeboxHTML(shown) : emptyHTML(all.length)}`;
+    ${shown.length ? jukeboxHTML(shown, home.sort) : emptyHTML(everything.length)}`;
 
   $("#selToggle").addEventListener("click", () => { home.selecting = !home.selecting; home.picked = new Set(); renderHome(); });
   if (home.selecting) {
@@ -309,7 +337,7 @@ async function renderHome() {
     const paintSel = () => {
       const n = home.picked.size;
       $("#selCount").textContent = `${n} ticked`;
-      $("#selCordys").disabled = !n; $("#selOffCordys").disabled = !n;
+      $("#selOut").disabled = !n; $("#selCol").disabled = !n;
       $$(".card[data-id]").forEach((c) => c.classList.toggle("chosen", home.picked.has(Number(c.dataset.id))));
     };
     $$(".card[data-id]").forEach((c) => c.addEventListener("click", (e) => {
@@ -320,24 +348,16 @@ async function renderHome() {
     }));
     $("#selAll").addEventListener("click", () => { shown.forEach((r) => home.picked.add(r.id)); paintSel(); });
     $("#selNone").addEventListener("click", () => { home.picked = new Set(); paintSel(); });
-    const markPicked = async (on) => {
-      const ids = [...home.picked];
-      const rare = all.filter((r) => home.picked.has(r.id) && isRare(r)).length;
-      const ask = on ? `Mark ${ids.length} record${ids.length === 1 ? "" : "s"} as for sale at Cordy's?${rare ? ` (${rare} of them ${rare === 1 ? "is" : "are"} rare: $${RARE_FROM} or more.)` : ""}`
-        : `Take ${ids.length} record${ids.length === 1 ? "" : "s"} back off Cordy's?`;
-      if (!(await confirmBox(ask, on ? "Yes, mark them" : "Yes, take them off"))) return;
-      const res = await api("/api/cordys/mark", { method: "POST", body: { record_ids: ids, at_cordys: on } });
-      toast(on ? `${res.changed} record${res.changed === 1 ? " is" : "s are"} now marked as for sale at Cordy's.`
-        : `${res.changed} record${res.changed === 1 ? " is" : "s are"} no longer marked as at Cordy's.`);
-      home.picked = new Set();
-      renderHome();
-    };
-    $("#selCordys").addEventListener("click", () => markPicked(true));
-    $("#selOffCordys").addEventListener("click", () => markPicked(false));
+    const afterPick = () => { home.picked = new Set(); renderHome(); };
+    $("#selOut").addEventListener("click", () => chooseGroup([...home.picked], "event", afterPick));
+    $("#selCol").addEventListener("click", () => chooseGroup([...home.picked], "collection", afterPick));
     paintSel();
   }
   $$(".tab[data-state]").forEach((t) => t.addEventListener("click", () => { home.state = t.dataset.state; store.set("pv.filter", home.state); renderHome(); }));
   $$(".tab[data-band]").forEach((t) => t.addEventListener("click", () => { home.band = t.dataset.band; store.set("pv.band", home.band); renderHome(); }));
+  $("#genreSel").addEventListener("change", (e) => { home.genre = e.target.value; store.set("pv.genre", home.genre); renderHome(); });
+  $("#groupSel").addEventListener("change", (e) => { home.group = e.target.value; renderHome(); });
+  $("#sortSel").addEventListener("change", (e) => { home.sort = e.target.value; store.set("pv.sort", home.sort); renderHome(); });
   let timer;
   $("#search").addEventListener("input", (e) => {
     clearTimeout(timer);
@@ -345,6 +365,10 @@ async function renderHome() {
   });
   $$(".letter-bar button[data-letter]").forEach((b) => b.addEventListener("click", () => {
     const target = document.getElementById(`letter-${b.dataset.letter}`);
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }));
+  $$(".letter-bar button[data-genre]").forEach((b) => b.addEventListener("click", () => {
+    const target = document.getElementById(b.dataset.genre);
     if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
   }));
   refreshStats();
@@ -362,8 +386,9 @@ function letterOf(r) {
 }
 
 // A Wurlitzer-style selection window: records in A-Z order, each with a selection code like A1, A2, B1...
-function jukeboxHTML(records) {
+function jukeboxHTML(records, sort = "artist") {
   const sorted = [...records].sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+  if (sort === "genre") return genreBoxHTML(sorted);
   const groups = new Map();
   sorted.forEach((r) => {
     const l = letterOf(r);
@@ -386,6 +411,28 @@ function jukeboxHTML(records) {
   </div><div class="grille" aria-hidden="true"></div>`;
 }
 
+// The same wall of records, in one section per genre (a record with two genres shows under its first one).
+function genreBoxHTML(sorted) {
+  const groups = new Map();
+  sorted.forEach((r) => {
+    const g = genresOf(r)[0] || "";
+    if (!groups.has(g)) groups.set(g, []);
+    groups.get(g).push(r);
+  });
+  const names = [...groups.keys()].sort((a, b) => (a === "") - (b === "") || a.localeCompare(b));
+  const anchor = (g) => `genre-${(g || "none").replace(/[^A-Za-z0-9]+/g, "-")}`;
+  const bar = names.map((g) => `<button type="button" data-genre="${anchor(g)}">${esc(g || "No genre yet")}</button>`).join("");
+  const sections = names.map((g) => `
+    <section class="letter-group" id="${anchor(g)}">
+      <h2 class="letter-heading"><span>${esc(g || "No genre yet")}</span></h2>
+      <div class="wall">${groups.get(g).map((r) => cardHTML(r)).join("")}</div>
+    </section>`).join("");
+  return `<div class="jukebox-window">
+    <div class="letter-bar genre-bar" role="navigation" aria-label="Jump to a genre">${bar}</div>
+    ${sections}
+  </div><div class="grille" aria-hidden="true"></div>`;
+}
+
 function emptyHTML(total) {
   if (total) return `<div class="panel empty"><h2>No records here</h2><p>Try another button above, or clear the search box.</p></div>`;
   return `<div class="panel empty"><div class="big-disc"></div><h2>Welcome, ${esc(settingsName())}!</h2>
@@ -398,6 +445,7 @@ function cardHTML(r, code = "") {
   const img = r.images.front ? `<img src="${esc(r.images.front)}" alt="" loading="lazy">` : "";
   const listedOn = (platformsCache || []).filter((p) => r[`${p.id}_status`] === "listed").map((p) => p.name);
   let badge = `<span class="badge ${r.state}">${STATE_LABEL[r.state]}</span>`;
+  if (r.state === "away" && r.away) badge = `<span class="badge away" title="Away at ${esc(r.away.name)}">${KIND_ICON[r.away.kind]} ${esc(r.away.name)}</span>`;
   let price = r.suggested_price ? money(r.suggested_price) : "";
   if (r.state === "sold") price = money(r.sold_price);
   const priceTag = price ? `<span class="price">${price}</span>` : `<span class="price none">No price yet</span>`;
@@ -437,7 +485,7 @@ async function renderCordys() {
 
   const rowHTML = (r) => {
     const listed = (platformsCache || []).filter((p) => p.id !== "cordys" && r[`${p.id}_status`] === "listed").map((p) => p.name);
-    const notes = [r.cordys_status === "listed" ? `<span class="badge for_sale">🔨 For sale at Cordy's</span>` : "",
+    const notes = [r.away ? `<span class="badge away">${KIND_ICON[r.away.kind]} ${esc(r.away.name)}</span>` : "",
       r.suggested_price ? money(r.suggested_price) : "No price yet",
       isRare(r) ? `<span class="badge ready">⭐ Rare: better on a specialist site</span>` : "",
       r.cordys_exported_at ? `Exported ${esc(ago(r.cordys_exported_at))}` : "",
@@ -474,12 +522,11 @@ async function renderCordys() {
         <span><b>Include my suggested prices</b><br>Left off to begin with, because Cordy's set their own estimates with you.</span></label>
       <p style="margin-top:20px"><button class="btn btn-green btn-block" id="cordysGo">🎁 Wrap them up</button></p>
       <div id="cordysResult"></div>
-      <h2 style="margin-top:28px">4. Once Cordy's have them</h2>
-      <p>When the records have gone to Cordy's, tick them above and mark them, so the app shows them as <b>for sale at Cordy's</b>.
-        When one sells, open it and press <b>It sold!</b> as usual.</p>
+      <h2 style="margin-top:28px">4. When they go to Cordy's</h2>
+      <p>Check the ticked records out to the auction they're in, so the app shows them as <b>away</b>.
+        After the sale, open the auction (📦 Auctions, fairs &amp; collections on the home screen) and say which ones sold.</p>
       <div class="row">
-        <button class="btn" id="cordysMark">🔨 Mark the ticked records as for sale at Cordy's</button>
-        <button class="btn btn-ghost btn-small" id="cordysUnmark">↩ Take the ticked records back off Cordy's</button>
+        <button class="btn" id="cordysMark">📦 Check the ticked records out to an auction</button>
       </div>
     </div>`;
 
@@ -488,7 +535,7 @@ async function renderCordys() {
     const count = $("#cordysCount");
     if (count) count.textContent = `${n} of ${records.length} ticked`;
     $("#cordysGo").disabled = !n;
-    $("#cordysMark").disabled = !n; $("#cordysUnmark").disabled = !n;
+    $("#cordysMark").disabled = !n;
     const rare = records.filter((r) => cordysChoice.ids.has(r.id) && isRare(r));
     const unpriced = records.filter((r) => cordysChoice.ids.has(r.id) && !r.suggested_price);
     const warn = $("#cordysRare");
@@ -517,26 +564,13 @@ async function renderCordys() {
     $("#cordysAll").addEventListener("click", () => setAll(true));
     $("#cordysUnder").addEventListener("click", () => setOnly((r) => !!r.suggested_price && !isRare(r)));
     $("#cordysSent").addEventListener("click", () => {
-      setOnly((r) => !!r.cordys_exported_at && r.cordys_status !== "listed");
-      if (!cordysChoice.ids.size) toast("Every record you've wrapped up is already marked as at Cordy's.");
+      setOnly((r) => !!r.cordys_exported_at && !r.away);
+      if (!cordysChoice.ids.size) toast("Every record you've wrapped up is already checked out to an auction or fair.");
     });
     $("#cordysNone").addEventListener("click", () => setAll(false));
   }
-  const mark = async (ids, on) => {
-    const res = await api("/api/cordys/mark", { method: "POST", body: { record_ids: ids, at_cordys: on } });
-    toast(on ? `${res.changed} record${res.changed === 1 ? " is" : "s are"} now marked as for sale at Cordy's.`
-      : `${res.changed} record${res.changed === 1 ? " is" : "s are"} no longer marked as at Cordy's.`);
-    cordysChoice.ids = new Set();
-    renderCordys();
-  };
-  $("#cordysMark").addEventListener("click", async () => {
-    const ids = [...cordysChoice.ids];
-    if (await confirmBox(`Mark ${ids.length} record${ids.length === 1 ? "" : "s"} as for sale at Cordy's?`, "Yes, mark them")) mark(ids, true);
-  });
-  $("#cordysUnmark").addEventListener("click", async () => {
-    const ids = [...cordysChoice.ids];
-    if (await confirmBox(`Take ${ids.length} record${ids.length === 1 ? "" : "s"} back off Cordy's?`, "Yes, take them off")) mark(ids, false);
-  });
+  const checkOut = (ids) => chooseGroup(ids, "event", () => { cordysChoice.ids = new Set(); renderCordys(); });
+  $("#cordysMark").addEventListener("click", () => checkOut([...cordysChoice.ids]));
   $$('input[name="cordysStyle"]').forEach((r) => r.addEventListener("change", () => { cordysChoice.style = r.value; paint(); }));
   $("#cordysSmall").addEventListener("change", (e) => { cordysChoice.small = e.target.checked; });
   $("#cordysPrices").addEventListener("change", (e) => { cordysChoice.prices = e.target.checked; });
@@ -561,8 +595,8 @@ async function renderCordys() {
           <button class="btn btn-chrome btn-small" id="cordysFolder">📂 Show me the file</button>
         </div>
         <p style="margin-top:14px">Once you've sent it and Cordy's have the records:</p>
-        <button class="btn btn-small" id="cordysMarkThese">🔨 Mark these ${res.records} as for sale at Cordy's</button></div>`;
-      $("#cordysMarkThese").addEventListener("click", () => mark(res.record_ids, true));
+        <button class="btn btn-small" id="cordysMarkThese">📦 Check these ${res.records} out to an auction</button></div>`;
+      $("#cordysMarkThese").addEventListener("click", () => checkOut(res.record_ids));
       $("#cordysFolder").addEventListener("click", () => api("/api/cordys/open-folder", { method: "POST" }));
       box.scrollIntoView({ behavior: "smooth", block: "center" });
       toast("All wrapped up.");
@@ -572,6 +606,363 @@ async function renderCordys() {
     go.disabled = false;
   });
   paint();
+}
+
+// ------------------------------------------------------------------ auctions, fairs and collections
+// An auction or fair is somewhere records go away to, then sell or come home. A collection is just a list.
+const KIND_ICON = { auction: "🔨", fair: "🎪", collection: "⭐" };
+const KIND_NAME = { auction: "Auction", fair: "Record fair", collection: "Collection" };
+const KIND_ABOUT = { auction: "Records go to Cordy's for a sale", fair: "Records go with you, then sell or come home",
+  collection: "A list of your own, like Keepers" };
+let groupsCache = null;
+async function getGroups(fresh = false) {
+  if (!groupsCache || fresh) groupsCache = (await api("/api/groups")).groups;
+  return groupsCache;
+}
+function today() {
+  const d = new Date();
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+}
+function niceDate(iso) {
+  if (!iso) return "";
+  return new Date(`${iso.slice(0, 10)}T12:00:00`).toLocaleDateString("en-NZ", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
+}
+function pvRef(id) { return `PV${String(id).padStart(4, "0")}`; }
+// Genres are kept as "Rock; Pop" (one of Discogs' genres, "Folk, World, & Country", has commas in it).
+function genresOf(r) { return (r.genre || "").split(";").map((g) => g.trim()).filter(Boolean); }
+function groupDates(g) {
+  return [g.drop_off ? `Leaves home ${niceDate(g.drop_off)}` : "", g.sale_date ? `Sale ${niceDate(g.sale_date)}` : ""].filter(Boolean).join(" · ");
+}
+const isPast = (g) => g.kind !== "collection" && !!g.sale_date && g.sale_date < today();
+
+function groupForm(group, kind, onSaved) {
+  const g = group || { name: "", kind: kind || "auction", code: "", drop_off: "", sale_date: "", notes: "" };
+  let k = g.kind;
+  const box = openModal(`
+    <h2>${group ? "✏️ Change the details" : "➕ New auction, fair or collection"}</h2>
+    <div class="field"><span class="label">What is it?</span>
+      <div class="choices" id="gKind">${Object.keys(KIND_NAME).map((key) => `<button type="button" class="choice" data-k="${key}" aria-pressed="${k === key}">${KIND_ICON[key]} ${KIND_NAME[key]}<small>${KIND_ABOUT[key]}</small></button>`).join("")}</div></div>
+    <div class="field"><label for="gName">Name</label>
+      <input type="text" id="gName" value="${esc(g.name)}" placeholder="e.g. Cordy's February auction"></div>
+    <div id="gEvent">
+      <div class="field" id="gAuction"><label for="gCode">Cordy's auction number (if you know it)</label>
+        <input type="text" id="gCode" value="${esc(g.code)}" placeholder="e.g. X0039">
+        <span class="hint">It's in the auction's web address on cordys.co.nz, and lets the app open the auction's page for you.</span></div>
+      <div class="row">
+        <div class="field"><label for="gDrop">Records leave home on</label><input type="date" id="gDrop" value="${esc(g.drop_off)}"></div>
+        <div class="field"><label for="gSale">Sale day (or the day it ends)</label><input type="date" id="gSale" value="${esc(g.sale_date)}"></div>
+      </div>
+    </div>
+    <div class="field"><label for="gNotes">Notes</label><textarea id="gNotes" style="min-height:70px">${esc(g.notes)}</textarea></div>
+    <div class="row"><button class="btn btn-green" id="gSave">Save</button><button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>`);
+  const paint = () => { $("#gEvent", box).hidden = k === "collection"; $("#gAuction", box).hidden = k !== "auction"; };
+  $("#gKind", box).addEventListener("click", (e) => {
+    const b = e.target.closest(".choice"); if (!b) return;
+    k = b.dataset.k;
+    $$("#gKind .choice", box).forEach((x) => x.setAttribute("aria-pressed", x === b));
+    paint();
+  });
+  $("#gSave", box).addEventListener("click", async () => {
+    const body = { name: $("#gName", box).value.trim(), kind: k, notes: $("#gNotes", box).value.trim(),
+      code: k === "auction" ? $("#gCode", box).value.trim() : "",
+      drop_off: k === "collection" ? "" : $("#gDrop", box).value, sale_date: k === "collection" ? "" : $("#gSale", box).value };
+    try {
+      const saved = await api(group ? `/api/groups/${group.id}` : "/api/groups", { method: group ? "PUT" : "POST", body });
+      groupsCache = null;
+      closeModal();
+      onSaved(saved);
+    } catch (e) { toast(e.message, true); }
+  });
+  paint();
+  $("#gName", box).focus();
+}
+
+// Check ticked records out to an auction or fair (mode "event"), or add them to a collection (mode "collection").
+async function chooseGroup(ids, mode, done, pick = null) {
+  const all = await getGroups(true);
+  const list = all.filter((g) => (mode === "collection" ? g.kind === "collection" : g.kind !== "collection" && (!isPast(g) || g.id === pick)));
+  const n = ids.length;
+  const s = n === 1 ? "" : "s";
+  const chosen = pick || (list[0] && list[0].id);
+  const box = openModal(`
+    <h2>${mode === "collection" ? `⭐ Add ${n} record${s} to a collection` : `📦 Check out ${n} record${s}`}</h2>
+    ${list.length ? `<div class="field"><span class="label">${mode === "collection" ? "Which collection?" : "Where are they going?"}</span>
+      <div class="pick-list">${list.map((g) => `<label class="cordys-style"><input type="radio" name="gPick" value="${g.id}" ${g.id === chosen ? "checked" : ""}>
+        <span><b>${KIND_ICON[g.kind]} ${esc(g.name)}</b>${groupDates(g) ? `<br><small class="muted">${esc(groupDates(g))}</small>` : ""}</span></label>`).join("")}</div></div>`
+      : `<p>${mode === "collection" ? "You haven't made any collections yet." : "There are no auctions or fairs coming up yet."}</p>`}
+    <p><button class="btn btn-chrome btn-small" id="gNew">➕ Make a new ${mode === "collection" ? "collection" : "auction or fair"}</button></p>
+    ${mode === "collection" ? "" : `<div class="field"><label for="gWhen">The day they leave home</label>
+      <input type="date" id="gWhen" value="${today()}">
+      <span class="hint">Change this if you're catching up afterwards, for example after a fair.</span></div>`}
+    <div class="row"><button class="btn btn-green" id="gGo" ${list.length ? "" : "disabled"}>${mode === "collection" ? "Add them" : "Check them out"}</button>
+      <button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>`);
+  const dropOff = () => {
+    const g = list.find((x) => x.id === Number(($('input[name="gPick"]:checked', box) || {}).value));
+    if (g && g.drop_off && $("#gWhen", box)) $("#gWhen", box).value = g.drop_off;
+  };
+  $$('input[name="gPick"]', box).forEach((r) => r.addEventListener("change", dropOff));
+  dropOff();
+  $("#gNew", box).addEventListener("click", () => groupForm(null, mode === "collection" ? "collection" : "auction",
+    (g) => chooseGroup(ids, mode, done, g.id)));
+  $("#gGo", box).addEventListener("click", async () => {
+    const picked = $('input[name="gPick"]:checked', box);
+    if (!picked) { toast("Pick one first.", true); return; }
+    const g = list.find((x) => x.id === Number(picked.value));
+    try {
+      const res = await api(`/api/groups/${g.id}/add`, { method: "POST", body: { record_ids: ids, date: $("#gWhen", box) ? $("#gWhen", box).value : "" } });
+      closeModal();
+      toast([`${res.added} record${res.added === 1 ? "" : "s"} ${mode === "collection" ? "added to" : "checked out to"} ${g.name}.`,
+        res.moved ? `${res.moved} moved there from ${res.moved_from.join(", ")}.` : "",
+        res.skipped_sold ? `${res.skipped_sold} already sold, so left alone.` : ""].filter(Boolean).join(" "));
+      refreshStats();
+      if (done) done(res, g);
+    } catch (e) { toast(e.message, true); }
+  });
+}
+
+function groupCardHTML(g) {
+  const counts = g.kind === "collection" ? `${g.out_now} record${g.out_now === 1 ? "" : "s"}`
+    : [g.out_now ? `${g.out_now} away` : "", g.sold ? `${g.sold} sold (${money(g.sold_total)})` : "", g.back ? `${g.back} back` : ""].filter(Boolean).join(" · ") || "No records yet";
+  return `<a class="group-card ${isPast(g) && !g.out_now ? "past" : ""}" href="#/group/${g.id}">
+    <span class="g-icon">${KIND_ICON[g.kind]}</span>
+    <span><b>${esc(g.name)}</b>${g.code ? ` <small class="muted">${esc(g.code)}</small>` : ""}<br>
+      <small>${esc([groupDates(g), counts].filter(Boolean).join(" · "))}</small>
+      ${isPast(g) && g.out_now ? `<br><small class="warn-text">The sale's over: say what happened to the ${g.out_now} still away.</small>` : ""}</span></a>`;
+}
+
+async function renderGroups() {
+  const all = await getGroups(true);
+  const section = (kinds, title, empty) => {
+    const list = all.filter((g) => kinds.includes(g.kind));
+    return `<h2>${title}</h2>${list.length ? `<div class="group-list">${list.map(groupCardHTML).join("")}</div>` : `<p class="muted">${empty}</p>`}`;
+  };
+  app.innerHTML = `
+    <div class="row" style="margin-bottom:18px"><a class="btn btn-chrome btn-small" href="#/">⬅ Back to all my records</a>
+      <span class="spacer"></span><a class="btn btn-chrome btn-small" href="#/print">🖨 Print a list</a></div>
+    <div class="panel">
+      <h1>📦 Auctions, fairs and collections</h1>
+      <p>Make one for each Cordy's auction or record fair, then check records out to it. You'll always know which records are away and where,
+        and afterwards you say which ones sold. Collections are your own lists, like <i>Keepers</i>, and a record can be in as many as you like.</p>
+      <div class="row"><button class="btn btn-green" id="newEvent">➕ New auction or fair</button><button class="btn btn-chrome" id="newCol">⭐ New collection</button></div>
+      ${section(["auction", "fair"], "Auctions and fairs", "None yet. Press ➕ New auction or fair, and type in the dates Cordy's gave you.")}
+      ${section(["collection"], "Collections", "None yet.")}
+    </div>`;
+  const open = (g) => { location.hash = `#/group/${g.id}`; };
+  $("#newEvent").addEventListener("click", () => groupForm(null, "auction", open));
+  $("#newCol").addEventListener("click", () => groupForm(null, "collection", open));
+}
+
+async function renderGroup(id) {
+  const data = await api(`/api/groups/${id}`);
+  const g = data.group;
+  const isEvent = g.kind !== "collection";
+  const lots = g.kind === "auction";
+  const members = data.members.sort((a, b) => {
+    if (lots && (a.trip.lot || b.trip.lot)) return (a.trip.lot || "￿").localeCompare(b.trip.lot || "￿", undefined, { numeric: true });
+    return sortKey(a.record).localeCompare(sortKey(b.record));
+  });
+  const others = isEvent ? (await getGroups(true)).filter((x) => x.kind !== "collection" && x.id !== g.id && !isPast(x)) : [];
+  const away = members.filter((m) => !m.trip.back_at);
+  const notSold = members.filter((m) => m.record.state !== "sold");
+  const row = ({ record: r, trip: t }) => {
+    const out = !t.back_at;
+    const status = out ? `<span class="badge away">Away</span>`
+      : t.outcome === "sold" ? `<span class="badge sold">Sold ${money(t.price)}</span>`
+      : `<span class="badge collection">${t.outcome === "moved" ? "Moved on" : "Came home"}</span>`;
+    return `<div class="g-row" data-id="${r.id}">
+      <a class="cordys-thumb" href="#/record/${r.id}">${r.images.front ? `<img src="${esc(r.images.front)}" alt="" loading="lazy">` : ""}</a>
+      <div class="g-what"><small class="muted">${pvRef(r.id)}</small> <b>${esc(r.artist || "Unknown artist")}</b><br>${esc(r.album_title || "Untitled")}
+        <br><small class="muted">${esc([genresOf(r).join(", "), r.suggested_price ? `Price ${money(r.suggested_price)}` : ""].filter(Boolean).join(" · "))}</small></div>
+      ${!isEvent ? `<div class="g-actions"><button class="btn btn-ghost btn-small" data-act="remove">✕ Take out of this collection</button></div>` : `
+      ${lots ? `<label class="g-lot">Lot<input type="text" class="lot" value="${esc(t.lot || "")}" inputmode="numeric"></label>` : ""}
+      <div class="g-status">${status}</div>
+      <div class="g-actions">${out ? `
+        <input type="number" class="price" min="0" step="1" placeholder="$" aria-label="What it sold for">
+        <button class="btn btn-green btn-small" data-act="sold">💰 Sold</button>
+        <button class="btn btn-chrome btn-small" data-act="home">🏠 Came home</button>
+        ${others.length ? `<button class="btn btn-chrome btn-small" data-act="move">➡ Next sale</button>` : ""}
+        <button class="btn btn-ghost btn-small" data-act="remove" title="Checked out by mistake? This takes it off as if it never went.">✕</button>`
+        : `<button class="btn btn-ghost btn-small" data-act="out" title="Pressed the wrong button? This puts it back to away.">↩ Undo</button>`}</div>`}
+    </div>`;
+  };
+  app.innerHTML = `
+    <div class="row" style="margin-bottom:18px"><a class="btn btn-chrome btn-small" href="#/groups">⬅ All auctions, fairs and collections</a></div>
+    <div class="panel">
+      <h1>${KIND_ICON[g.kind]} ${esc(g.name)}</h1>
+      <p class="muted">${esc([KIND_NAME[g.kind], g.code, groupDates(g)].filter(Boolean).join(" · "))}</p>
+      ${g.notes ? `<p>${esc(g.notes)}</p>` : ""}
+      ${isEvent ? `<p class="g-sums"><b>${away.length}</b> away · <b>${g.sold}</b> sold${g.sold ? ` for ${money(g.sold_total)}` : ""} · <b>${g.back}</b> back</p>`
+        : `<p class="g-sums"><b>${members.length}</b> record${members.length === 1 ? "" : "s"}</p>`}
+      <div class="row">
+        <button class="btn btn-small" id="gAdd">➕ Add records</button>
+        <a class="btn btn-chrome btn-small" href="#/print/${g.id}">🖨 Print this list</a>
+        ${lots && notSold.length ? `<button class="btn btn-chrome btn-small" id="gCordys">🎁 Wrap these up for Cordy's</button>` : ""}
+        ${g.code ? `<a class="btn btn-chrome btn-small" href="https://www.cordys.co.nz/auctions/${encodeURIComponent(g.code)}/catalogue?category=Music" target="_blank" rel="noopener">🌐 Open it on Cordy's website</a>` : ""}
+        <button class="btn btn-chrome btn-small" id="gEdit">✏️ Change details</button>
+        <button class="btn btn-ghost btn-small" id="gDelete">🗑 Delete</button>
+      </div>
+      ${isEvent && away.length ? `<div class="ai-box" style="margin-top:18px"><span class="icon">🧾</span><div>
+        <b>After the sale:</b> for each record that sold, type the price and press <b>💰 Sold</b>. Then press <b>🏠 Came home</b>${others.length ? " or <b>➡ Next sale</b>" : ""} for the rest.
+        <div class="row" style="margin-top:12px"><label>Date of the sale <input type="date" id="gDay" value="${esc(g.sale_date && g.sale_date <= today() ? g.sale_date : today())}"></label>
+          <button class="btn btn-chrome btn-small" id="gAllHome">🏠 All ${away.length} still away came home</button></div></div></div>` : ""}
+      <div class="g-list">${members.length ? members.map(row).join("")
+        : `<p class="muted">Nothing in here yet. Press <b>➕ Add records</b>, tick the records, then press ${isEvent ? "<b>📦 Check out</b>" : "<b>⭐ Add to a collection</b>"}.</p>`}</div>
+    </div>`;
+
+  const send = async (items, msg) => {
+    try {
+      await api(`/api/groups/${id}/checkin`, { method: "POST", body: { items, date: $("#gDay") ? $("#gDay").value : "" } });
+      if (msg) toast(msg);
+      renderGroup(id);
+      refreshStats();
+    } catch (e) { toast(e.message, true); }
+  };
+  $$(".g-row").forEach((rowEl) => {
+    const rid = Number(rowEl.dataset.id);
+    const lot = $(".lot", rowEl);
+    const price = $(".price", rowEl);
+    if (lot) lot.addEventListener("change", () => api(`/api/groups/${id}/checkin`, { method: "POST", body: { items: [{ record_id: rid, lot: lot.value }] } })
+      .then(() => toast("Lot number saved.")).catch((e) => toast(e.message, true)));
+    if (price) price.addEventListener("keydown", (e) => { if (e.key === "Enter") $('[data-act="sold"]', rowEl).click(); });
+    rowEl.addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      const act = b.dataset.act;
+      if (act === "sold") {
+        if (price.value === "") { toast("Type what it sold for first.", true); price.focus(); return; }
+        send([{ record_id: rid, outcome: "sold", price: Number(price.value), lot: lot ? lot.value : null }], "Marked as sold. Nice one!");
+      } else if (act === "home") {
+        send([{ record_id: rid, outcome: "home" }], "Back in your collection.");
+      } else if (act === "out") {
+        send([{ record_id: rid, outcome: "out" }], "Okay, it's back to being away here.");
+      } else if (act === "move") {
+        moveDialog(others, (to) => send([{ record_id: rid, outcome: "move", move_to: to.id }], `Moved to ${to.name}.`));
+      } else if (act === "remove") {
+        const ask = isEvent ? "Take this record off the list, as if it was never checked out?" : "Take this record out of this collection?";
+        if (!(await confirmBox(ask, "Yes, take it off"))) return;
+        await api(`/api/groups/${id}/remove`, { method: "POST", body: { record_ids: [rid] } });
+        renderGroup(id);
+        refreshStats();
+      }
+    });
+  });
+  $("#gAdd").addEventListener("click", () => {
+    Object.assign(home, { selecting: true, picked: new Set(), state: "", group: "" });
+    location.hash = "#/";
+    toast(`Tick the records, then press ${isEvent ? "📦 Check out" : "⭐ Add to a collection"} and pick ${g.name}.`);
+  });
+  if ($("#gCordys")) $("#gCordys").addEventListener("click", () => {
+    cordysChoice.ids = new Set(notSold.map((m) => m.record.id));
+    location.hash = "#/cordys";
+  });
+  if ($("#gAllHome")) $("#gAllHome").addEventListener("click", async () => {
+    if (await confirmBox(`Mark all ${away.length} records still away as back home?`, "Yes, they came home")) {
+      send(away.map((m) => ({ record_id: m.record.id, outcome: "home" })), `${away.length} records are back in your collection.`);
+    }
+  });
+  $("#gEdit").addEventListener("click", () => groupForm(g, g.kind, () => renderGroup(id)));
+  $("#gDelete").addEventListener("click", async () => {
+    const ask = isEvent ? `Delete ${g.name}? Records still away there come back to your collection. Sales already saved stay saved.`
+      : `Delete the collection ${g.name}? The records themselves stay in your library.`;
+    if (!(await confirmBox(ask, "Yes, delete it", true))) return;
+    await api(`/api/groups/${id}`, { method: "DELETE" });
+    groupsCache = null;
+    toast("Deleted.");
+    location.hash = "#/groups";
+  });
+}
+
+function moveDialog(others, onPick) {
+  const box = openModal(`
+    <h2>➡ Which sale is it going to next?</h2>
+    <div class="pick-list">${others.map((g, i) => `<label class="cordys-style"><input type="radio" name="mPick" value="${g.id}" ${i === 0 ? "checked" : ""}>
+      <span><b>${KIND_ICON[g.kind]} ${esc(g.name)}</b>${groupDates(g) ? `<br><small class="muted">${esc(groupDates(g))}</small>` : ""}</span></label>`).join("")}</div>
+    <div class="row" style="margin-top:18px"><button class="btn btn-green" id="mGo">Move it</button><button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>`);
+  $("#mGo", box).addEventListener("click", () => {
+    const to = others.find((g) => g.id === Number($('input[name="mPick"]:checked', box).value));
+    closeModal();
+    onPick(to);
+  });
+}
+
+// ------------------------------------------------------------------ printable lists
+async function renderPrint(groupId) {
+  const opts = { sort: store.get("pv.printSort", "artist"), which: store.get("pv.printWhich", "unsold"), boxes: store.get("pv.printBoxes", "") };
+  let records;
+  let title;
+  let g = null;
+  if (groupId) {
+    const data = await api(`/api/groups/${groupId}`);
+    g = data.group;
+    const isEvent = g.kind !== "collection";
+    records = data.members.filter((m) => !isEvent || !m.trip.back_at).map((m) => ({ ...m.record, lot: m.trip.lot || "" }));
+    title = g.name;
+    if (opts.boxes === "") opts.boxes = isEvent ? "yes" : "no";
+  } else {
+    records = (await api("/api/records")).records.filter((r) => r.state !== "sold" && (opts.which === "unsold" || (opts.which === "home" ? r.state !== "away" : r.state === "away")));
+    title = `${settingsName()}'s records`;
+    if (opts.boxes === "") opts.boxes = "no";
+  }
+  const lots = !!g && g.kind === "auction";   // always a Lot column for an auction, to write the numbers in by hand
+  const byLot = (a, b) => (a.lot || "￿").localeCompare(b.lot || "￿", undefined, { numeric: true });
+  const firstGenre = (r) => genresOf(r)[0] || "￿";
+  records.sort((a, b) => (opts.sort === "lot" && lots ? byLot(a, b)
+    : opts.sort === "genre" ? firstGenre(a).localeCompare(firstGenre(b)) || sortKey(a).localeCompare(sortKey(b))
+    : sortKey(a).localeCompare(sortKey(b))));
+  const boxes = opts.boxes === "yes";
+  const cols = 6 + (lots ? 1 : 0) + (boxes ? 2 : 1);   // Ref, Artist, Title, Year, Genre, Price + Lot + tick boxes
+  let lastGenre = null;
+  const rows = records.map((r) => {
+    let head = "";
+    if (opts.sort === "genre" && firstGenre(r) !== lastGenre) {
+      lastGenre = firstGenre(r);
+      head = `<tr class="p-head"><td colspan="${cols}">${esc(lastGenre === "￿" ? "No genre yet" : lastGenre)}</td></tr>`;
+    }
+    return `${head}<tr>
+      ${boxes ? `<td class="p-box">☐ $______</td><td class="p-box">☐</td>` : `<td class="p-box">☐</td>`}
+      <td>${pvRef(r.id)}</td>${lots ? `<td>${esc(r.lot)}</td>` : ""}
+      <td><b>${esc(r.artist || "Unknown artist")}</b></td><td>${esc(r.album_title || "Untitled")}${r.disc_count > 1 ? ` (${r.disc_count}LP)` : ""}</td>
+      <td>${esc(r.year_pressed || "")}</td><td>${esc(genresOf(r).join(", "))}</td>
+      <td class="p-price">${r.suggested_price ? money(r.suggested_price) : ""}</td></tr>`;
+  }).join("");
+  const select = (key, label, options) => `<label>${label} <select data-opt="${key}">${options.map(([v, w]) =>
+    `<option value="${v}" ${opts[key] === v ? "selected" : ""}>${w}</option>`).join("")}</select></label>`;
+  app.innerHTML = `
+    <div class="row no-print" style="margin-bottom:18px">
+      <a class="btn btn-chrome btn-small" href="${g ? `#/group/${g.id}` : "#/"}">⬅ Back</a>
+      ${select("sort", "Sort by", [["artist", "Artist A–Z"], ["genre", "Genre"], ...(lots ? [["lot", "Lot number"]] : [])])}
+      ${g ? "" : select("which", "Which records", [["unsold", "Everything not sold"], ["home", "Only the ones at home"], ["away", "Only the ones away"]])}
+      ${select("boxes", "Tick boxes", [["yes", "Sold $ and Came home"], ["no", "Just one"]])}
+      <span class="spacer"></span><button class="btn btn-green" id="printGo">🖨 Print</button></div>
+    <div class="print-sheet">
+      <h1>${esc(title)}</h1>
+      <p>${records.length} record${records.length === 1 ? "" : "s"}${g && groupDates(g) ? ` · ${esc(groupDates(g))}` : ""} · printed ${esc(niceDate(today()))}</p>
+      <table class="print-table"><thead><tr>
+        ${boxes ? "<th>Sold</th><th>Came home</th>" : "<th>✓</th>"}<th>Ref</th>${lots ? "<th>Lot</th>" : ""}<th>Artist</th><th>Title</th><th>Year</th><th>Genre</th><th>Price</th>
+      </tr></thead><tbody>${rows || `<tr><td colspan="${cols}">No records to show.</td></tr>`}</tbody></table>
+      ${boxes ? `<p class="p-total">Total sold: $____________</p>` : ""}
+    </div>`;
+  $$("[data-opt]").forEach((s) => s.addEventListener("change", () => {
+    const keys = { sort: "pv.printSort", which: "pv.printWhich", boxes: "pv.printBoxes" };
+    store.set(keys[s.dataset.opt], s.value);
+    renderPrint(groupId);
+  }));
+  $("#printGo").addEventListener("click", () => window.print());
+}
+
+// ------------------------------------------------------------------ genres (Settings)
+async function genresPanel(el) {
+  const s = await api("/api/genres");
+  const busy = s.running;
+  el.innerHTML = `
+    <p><b>${s.have}</b> record${s.have === 1 ? " has" : "s have"} a genre.
+      ${s.waiting ? `<b>${s.waiting}</b> can be filled in from Discogs (about ${s.minutes} minute${s.minutes === 1 ? "" : "s"}).` : ""}
+      ${s.no_discogs ? `${s.no_discogs} ha${s.no_discogs === 1 ? "s" : "ve"} no Discogs pressing picked, so pick their genre by hand under ✏️ Change details.` : ""}</p>
+    ${busy ? `<p>⏳ Filling in genres: <b>${s.done}</b> of ${s.total} done. You can keep using the app while it works.</p>
+      <button type="button" class="btn btn-ghost btn-small" id="genreStop">Stop for now</button>`
+      : `${s.message ? `<p>${esc(s.message)}</p>` : ""}${s.waiting ? `<button type="button" class="btn btn-green" id="genreGo">🎸 Fill in genres from Discogs</button>` : ""}`}`;
+  if ($("#genreGo", el)) $("#genreGo", el).addEventListener("click", async () => { await api("/api/genres/fill", { method: "POST" }); genresPanel(el); });
+  if ($("#genreStop", el)) $("#genreStop", el).addEventListener("click", async () => { await api("/api/genres/stop", { method: "POST" }); setTimeout(() => genresPanel(el), 500); });
+  if (busy) setTimeout(() => { if (document.body.contains(el)) genresPanel(el); }, 3000);
 }
 
 // ------------------------------------------------------------------ STEP 1: photos
@@ -1035,6 +1426,12 @@ function paintDetails(id, rec, aiInfo, matches) {
           ${field("album_title", "Album title")}
           ${field("year_pressed", "Year this copy was pressed", "Check the small print on the label or back cover.")}
           ${field("pressing_location", "Where it was pressed", "For example: New Zealand, UK, USA")}
+          <div class="field"><label for="f_genre">Genre</label>
+            <select id="f_genre" name="genre"><option value="">Not set</option>
+              ${[...new Set([...GENRES, ...(rec.genre && !GENRES.includes(rec.genre) ? [rec.genre] : [])])].map((g) =>
+                `<option value="${esc(g)}" ${rec.genre === g ? "selected" : ""}>${esc(g.replace(/; /g, ", "))}</option>`).join("")}</select>
+            <span class="hint">Filled in from Discogs when you pick the pressing.</span></div>
+          ${field("style", "Style", "For example: Punk, New Wave")}
         </div>
         <label class="check-big"><input type="checkbox" id="firstOwner" ${rec.is_first_owner ? "checked" : ""}> I'm the first owner (I bought it new)</label>
         <div class="field ${rec.is_first_owner ? "hidden" : ""}" id="ownersField">
@@ -1236,7 +1633,7 @@ function autoGrade() {
 async function saveDetails(id, owners) {
   const form = $("#detailsForm");
   const body = {};
-  $$("input[name], textarea[name]", form).forEach((el) => { body[el.name] = el.value.trim(); });
+  $$("input[name], textarea[name], select[name]", form).forEach((el) => { body[el.name] = el.value.trim(); });
   body.is_first_owner = $("#firstOwner").checked;
   body.number_of_owners = body.is_first_owner ? 1 : owners;
   body.disc_count = detailsDiscs;
@@ -1601,7 +1998,8 @@ async function renderRecord(id) {
         <div class="row" style="margin-top:16px"><a class="btn btn-chrome btn-small" href="#/record/${id}/photos">📷 Retake photos</a></div>
       </div>
       <div class="panel">
-        ${rec.state === "sold" ? `<div class="sold-banner">🎉 SOLD for ${money(rec.sold_price)}${rec.sold_platform ? ` on ${esc(platformName(rec.sold_platform))}` : ""}</div>` : ""}
+        ${rec.state === "sold" ? `<div class="sold-banner">🎉 SOLD for ${money(rec.sold_price)}${rec.sold_platform ? ` ${rec.sold_platform === "fair" ? "at" : "on"} ${esc(platformName(rec.sold_platform))}` : ""}</div>` : ""}
+        ${rec.away ? `<div class="away-banner">${KIND_ICON[rec.away.kind]} Away at <a href="#/group/${rec.away.id}">${esc(rec.away.name)}</a> since ${esc(niceDate(rec.away.since))}</div>` : ""}
         <h1>${esc(rec.artist || "Unknown artist")}</h1>
         <h2 style="font-style:italic;font-weight:400">${esc(rec.album_title || "Untitled")}</h2>
         <table class="facts">
@@ -1610,6 +2008,8 @@ async function renderRecord(id) {
           ${row("First released", rec.original_year !== rec.year_pressed ? rec.original_year : "")}
           ${row("Label", rec.label)}
           ${row("Catalogue number", rec.catalog_number)}
+          ${row("Genre", genresOf(rec).join(", "))}
+          ${row("Style", rec.style)}
           <tr><th>Owners</th><td>${rec.is_first_owner ? "Just me - I bought it new" : `${rec.number_of_owners} owners`}</td></tr>
           ${rec.disc_count > 1 ? `<tr><th>Records in cover</th><td>${rec.disc_count} (a ${rec.disc_count}-record set)</td></tr>` : ""}
           <tr><th>Condition</th><td>Record: ${esc(condWord(rec.condition_media))} · Cover: ${esc(condWord(rec.condition_sleeve))}</td></tr>
@@ -1630,11 +2030,13 @@ async function renderRecord(id) {
             ? `<button class="btn btn-chrome" id="unsold">↩ Not sold after all</button>`
             : `<button class="btn btn-red btn-huge" id="sold">💰 It sold!</button>
                <a class="btn btn-green" href="#/record/${id}/sell">🛒 Sell it</a>
-               ${rec.cordys_status === "listed" ? "" : `<button class="btn btn-chrome" id="toCordys">🔨 It's gone to Cordy's</button>`}`}
+               <button class="btn btn-chrome" id="toEvent">📦 ${rec.away ? "Move to another sale" : "Check out to an auction or fair"}</button>`}
+          <button class="btn btn-chrome" id="toCol">⭐ Add to a collection</button>
           <a class="btn" href="#/record/${id}/details">✏️ Change details or condition</a>
           <a class="btn btn-chrome" href="#/record/${id}/price">💲 Change the price</a>
           <button class="btn btn-chrome" id="reprice">🔄 Check price again</button>
         </div>
+        ${tripsHTML(rec)}
         <div id="helper"></div>
         <div id="dupeNote"></div>
         <details class="more"><summary>Entered this record twice?</summary>
@@ -1660,11 +2062,8 @@ async function renderRecord(id) {
     route();
   }));
   $("#reprice").addEventListener("click", () => { flags.value.add(id); location.hash = `#/record/${id}/price`; });
-  if ($("#toCordys")) $("#toCordys").addEventListener("click", async () => {
-    await api("/api/cordys/mark", { method: "POST", body: { record_ids: [id], at_cordys: true } });
-    toast("Marked as for sale at Cordy's.");
-    route();
-  });
+  if ($("#toEvent")) $("#toEvent").addEventListener("click", () => chooseGroup([id], "event", () => route()));
+  $("#toCol").addEventListener("click", () => chooseGroup([id], "collection", () => route()));
   if ($("#sold")) $("#sold").addEventListener("click", () => soldDialog(rec, platforms));
   if ($("#unsold")) $("#unsold").addEventListener("click", async () => {
     if (await confirmBox("Mark this record as NOT sold?", "Yes, it's not sold")) {
@@ -1688,6 +2087,17 @@ async function renderRecord(id) {
       location.hash = "#/";
     }
   });
+}
+
+// Where a record has been (auctions and fairs) and which of Pete's collections it's in.
+function tripsHTML(rec) {
+  const trips = (rec.history || []).filter((h) => h.kind !== "collection");
+  const cols = (rec.history || []).filter((h) => h.kind === "collection");
+  const what = (h) => (!h.back_at ? "away now" : h.outcome === "sold" ? `sold for ${money(h.price)}` : h.outcome === "moved" ? "moved on" : "came home");
+  return `${trips.length ? `<h3>Where it's been</h3><ul class="status-list">${trips.map((h) => `<li>
+      <span class="nm"><a href="#/group/${h.id}">${KIND_ICON[h.kind]} ${esc(h.name)}</a></span>
+      <span>${esc(niceDate(h.added_at))}${h.lot ? ` · lot ${esc(h.lot)}` : ""} · <b>${esc(what(h))}</b></span></li>`).join("")}</ul>` : ""}
+    ${cols.length ? `<p>⭐ In ${cols.map((h) => `<a href="#/group/${h.id}">${esc(h.name)}</a>`).join(", ")}</p>` : ""}`;
 }
 
 // Same artist and album, ignoring capitals, punctuation and a leading "The".
@@ -1741,13 +2151,15 @@ async function mergeDialog(rec, all = null) {
 
 function soldDialog(rec, platforms) {
   const listedFirst = [...platforms].sort((a, b) => (rec[`${b.id}_status`] === "listed") - (rec[`${a.id}_status`] === "listed"));
-  let where = listedFirst.find((p) => rec[`${p.id}_status`] === "listed")?.id || "";
+  let where = rec.away && rec.away.kind === "fair" ? "fair" : rec.away && rec.away.kind === "auction" ? "cordys"
+    : listedFirst.find((p) => rec[`${p.id}_status`] === "listed")?.id || "";
   const box = openModal(`
     <h2>💰 Congratulations!</h2>
     <div class="field"><label for="soldPrice">How much did it sell for? (${esc("NZ dollars")})</label>
       <input type="number" id="soldPrice" min="0" step="1" value="${rec.suggested_price ?? ""}" style="font-size:2rem;font-weight:900"></div>
     <div class="field"><span class="label">Where did it sell?</span>
       <div class="choices" id="soldWhere">${listedFirst.map((p) => `<button type="button" class="choice" data-p="${p.id}" aria-pressed="${where === p.id}">${esc(p.name)}</button>`).join("")}
+        <button type="button" class="choice" data-p="fair" aria-pressed="${where === "fair"}">A record fair</button>
         <button type="button" class="choice" data-p="" aria-pressed="${where === ""}">Somewhere else</button></div></div>
     <div class="row"><button class="btn btn-green btn-huge" id="saveSold">Save</button><button class="btn btn-ghost" onclick="closeModal()">Cancel</button></div>`);
   $("#soldWhere", box).addEventListener("click", (e) => {
@@ -1807,6 +2219,7 @@ async function renderSettings(autoFind = false) {
         <p id="libState">Checking…</p>
         <button type="button" class="btn btn-small" id="libFind">🔍 Find an old library on this computer</button>
         <div id="libResults"></div></div>
+      <div class="settings-section"><h2>🎸 Genres</h2><div id="genreBox">Checking…</div></div>
       <div class="settings-section"><h2>Camera</h2>
         <div class="field"><label for="camSel">Which camera to use</label><select id="camSel"><option value="">Default camera</option></select></div></div>
       <div class="settings-section"><h2>Popsike login</h2>
@@ -1850,9 +2263,10 @@ async function renderSettings(autoFind = false) {
   const psState = async () => {
     try {
       const s = await api("/api/popsike/status");
+      if (!$("#popsikeState")) return;   // Pete has already left Settings
       $("#popsikeState").textContent = !s.browser_found ? "⚠️ Google Chrome (or Microsoft Edge) wasn't found, so the Popsike login can't be saved."
         : s.connected ? "✅ Logged in to Popsike (press Test Popsike to check it still works)." : "Not logged in yet.";
-    } catch (_) { $("#popsikeState").textContent = ""; }
+    } catch (_) { if ($("#popsikeState")) $("#popsikeState").textContent = ""; }
   };
   // ---- library: where it lives, and finding / loading another one
   const libState = async () => {
@@ -1890,6 +2304,7 @@ async function renderSettings(autoFind = false) {
     btn.disabled = false; btn.textContent = "🔍 Find an old library on this computer";
   };
   $("#libFind").addEventListener("click", findLibraries);
+  genresPanel($("#genreBox")).catch(() => {});
   if (autoFind) { $("#librarySection").scrollIntoView({ behavior: "smooth" }); findLibraries(); }
 
   psState();

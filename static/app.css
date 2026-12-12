@@ -271,7 +271,7 @@ main { max-width: 1500px; margin: 0 auto; padding: 24px 16px 80px; }
 .field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 18px; }
 .field label, .field .label { font-weight: 700; font-size: 1.05rem; }
 .field .hint { font-size: .85rem; color: var(--text-dim); }
-input[type="text"], input[type="number"], input[type="password"], textarea, select {
+input[type="text"], input[type="number"], input[type="password"], input[type="date"], textarea, select {
   font: inherit; font-size: 1.2rem; color: var(--ink);
   background: var(--cream); border: 3px solid var(--cream-dim);
   border-radius: 14px; padding: 12px 16px; min-height: 60px; width: 100%;
@@ -614,3 +614,53 @@ body {
 .select-bar ~ .jukebox-window .card .tick { display: grid; }
 .card.chosen .tick { background: var(--green); border-color: #fff; color: #fff; }
 .card.chosen { box-shadow: 0 0 0 5px var(--green), 0 8px 18px rgba(0, 0, 0, .5); }
+
+/* ---------- auctions, fairs and collections ---------- */
+.badge.away { background: #7a4bc4; }
+.away-banner { background: #5b3596; border-radius: 16px; padding: 14px 20px; font-size: 1.2rem; font-weight: 800; margin-bottom: 18px; }
+.away-banner a { color: #fff; }
+.warn-text { color: var(--amber); font-weight: 700; }
+.home-filters { gap: 12px 16px; }
+.home-select { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.home-select select { width: auto; min-height: 48px; padding: 6px 12px; font-size: 1.05rem; }
+.genre-bar button { padding: 0 12px; font-size: 1rem; }
+.pick-list { display: flex; flex-direction: column; gap: 4px; max-height: 46vh; overflow-y: auto; }
+.group-list { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }
+.group-card { display: flex; gap: 16px; align-items: center; padding: 14px 18px; border-radius: 16px; text-decoration: none;
+  color: var(--text); background: rgba(0, 0, 0, .25); border: 3px solid #6b3a22; }
+.group-card:hover { border-color: var(--amber); }
+.group-card.past { opacity: .65; }
+.group-card .g-icon { font-size: 2rem; }
+.g-sums { font-size: 1.15rem; }
+.g-list { margin-top: 18px; }
+.g-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; padding: 10px 6px; border-top: 1px solid rgba(255, 255, 255, .1); }
+.g-row .g-what { flex: 1 1 220px; min-width: 0; }
+.g-row .g-lot { display: flex; align-items: center; gap: 6px; font-weight: 700; }
+.g-row .g-lot input { width: 90px; min-height: 48px; padding: 6px 10px; }
+.g-row .g-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.g-row .g-actions .price { width: 100px; min-height: 48px; padding: 6px 10px; }
+.g-row input[type="date"], .ai-box input[type="date"] { width: auto; min-height: 48px; padding: 6px 10px; }
+
+/* ---------- printable lists: white paper on screen, and only the paper when printed ---------- */
+.no-print label { display: flex; align-items: center; gap: 8px; font-weight: 700; }
+.no-print select { width: auto; min-height: 48px; padding: 6px 12px; font-size: 1.05rem; }
+.print-sheet { background: #fff; color: #000; border-radius: 6px; padding: 28px; font-family: Arial, Helvetica, sans-serif; }
+.print-sheet h1 { margin: 0 0 4px; font-size: 1.6rem; color: #000; }
+.print-sheet p { margin: 0 0 14px; }
+.print-table { width: 100%; border-collapse: collapse; font-size: .95rem; }
+.print-table th, .print-table td { border: 1px solid #999; padding: 5px 7px; text-align: left; vertical-align: top; color: #000; }
+.print-table th { background: #eee; }
+.print-table .p-box { white-space: nowrap; font-size: 1.05rem; }
+.print-table .p-price { white-space: nowrap; text-align: right; }
+.print-table .p-head td { background: #ddd; font-weight: 800; }
+.p-total { margin-top: 16px !important; font-size: 1.1rem; }
+@media print {
+  @page { margin: 12mm; }
+  body { background: #fff !important; }
+  .jukebox-top, .no-print, .toast, .modal { display: none !important; }
+  main#app { padding: 0 !important; margin: 0 !important; max-width: none !important; }
+  .print-sheet { padding: 0; border-radius: 0; font-size: 10pt; }
+  .print-table { font-size: 9.5pt; }
+  .print-table tr { break-inside: avoid; }
+  .print-table thead { display: table-header-group; }
+}

@@ -64,6 +64,8 @@ COLUMNS: list[tuple[str, str]] = [
     ("cordys_status", "TEXT DEFAULT 'not_listed'"),   # 'listed' = handed to Cordy's auction house to sell
     ("listing_links", "TEXT DEFAULT '{}'"),
     ("cordys_exported_at", "TEXT"),
+    ("genre", "TEXT DEFAULT ''"),   # Discogs' broad genres, e.g. "Rock" or "Electronic; Pop"
+    ("style", "TEXT DEFAULT ''"),   # Discogs' narrower styles, e.g. "Punk, New Wave"
     ("sold_price", "REAL"),
     ("sold_platform", "TEXT DEFAULT ''"),
     ("sold_at", "TEXT"),
@@ -109,6 +111,16 @@ def init(conn: sqlite3.Connection) -> None:
     conn.execute("""CREATE TABLE IF NOT EXISTS backup_log (
         id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, ok INTEGER, kind TEXT, message TEXT,
         folder TEXT, records INTEGER, photos INTEGER)""")
+    # Auctions and fairs records go away to ("events"), and Pete's own named lists ("collections").
+    conn.execute("""CREATE TABLE IF NOT EXISTS groups (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT, kind TEXT, code TEXT DEFAULT '', drop_off TEXT DEFAULT '',
+        sale_date TEXT DEFAULT '', notes TEXT DEFAULT '', finished_at TEXT, created_at TEXT)""")
+    # One row each time a record goes to an event (or joins a collection). back_at stays empty while it's away.
+    conn.execute("""CREATE TABLE IF NOT EXISTS group_records (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, group_id INTEGER, record_id INTEGER, added_at TEXT, back_at TEXT,
+        outcome TEXT DEFAULT '', price REAL, lot TEXT DEFAULT '')""")
+    conn.execute("CREATE INDEX IF NOT EXISTS group_records_record ON group_records (record_id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS group_records_group ON group_records (group_id)")
     conn.commit()
 
 
@@ -120,8 +132,38 @@ def close() -> None:
             _conn = None
 
 
-def _row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+EVENT_KINDS = ("auction", "fair")   # kinds of group a record physically goes away to
+
+
+def _memberships(record_id: int | None = None) -> dict[int, dict[str, Any]]:
+    """For each record: where it is away right now (if anywhere) and the groups it's in, for the home screen filters."""
+    sql = ("SELECT gr.record_id, gr.back_at, g.id, g.name, g.kind, gr.added_at FROM group_records gr "
+           "JOIN groups g ON g.id = gr.group_id")
+    params: list[Any] = []
+    if record_id is not None:
+        sql += " WHERE gr.record_id = ?"
+        params = [record_id]
+    out: dict[int, dict[str, Any]] = {}
+    with _lock:
+        rows = connect().execute(sql, params).fetchall()
+    for r in rows:
+        info = out.setdefault(r["record_id"], {"away": None, "group_ids": []})
+        if r["kind"] in EVENT_KINDS:
+            if r["back_at"] is None:
+                info["away"] = {"id": r["id"], "name": r["name"], "kind": r["kind"], "since": r["added_at"]}
+                info["group_ids"].append(r["id"])
+        else:
+            info["group_ids"].append(r["id"])
+    return out
+
+
+def _row_to_dict(row: sqlite3.Row, groups: dict[int, dict[str, Any]] | None = None) -> dict[str, Any]:
     rec = dict(row)
+    if groups is None:
+        groups = _memberships(rec["id"])
+    info = groups.get(rec["id"]) or {}
+    rec["away"] = info.get("away")
+    rec["group_ids"] = info.get("group_ids", [])
     for col in JSON_COLUMNS:
         try:
             rec[col] = json.loads(rec.get(col) or ("{}" if col == "listing_links" else "[]"))
@@ -143,6 +185,8 @@ def _image_url(path: str | None) -> str:
 def record_state(rec: dict[str, Any]) -> str:
     if rec.get("sold_at"):
         return "sold"
+    if rec.get("away"):
+        return "away"
     if any(rec.get(f"{p}_status") == "listed" for p in PLATFORMS):
         return "for_sale"
     if any(rec.get(f"{p}_status") in ("ready", "draft") for p in PLATFORMS):
@@ -198,12 +242,14 @@ def list_records(search: str = "", state: str = "") -> list[dict[str, Any]]:
     params: list[Any] = []
     if search:
         like = f"%{search}%"
-        sql += " WHERE artist LIKE ? OR album_title LIKE ? OR label LIKE ? OR catalog_number LIKE ?"
-        params = [like, like, like, like]
+        sql += (" WHERE artist LIKE ? OR album_title LIKE ? OR label LIKE ? OR catalog_number LIKE ?"
+                " OR genre LIKE ? OR style LIKE ?")
+        params = [like] * 6
     sql += " ORDER BY COALESCE(updated_at, created_at) DESC"
     with _lock:
         rows = connect().execute(sql, params).fetchall()
-    records = [_row_to_dict(r) for r in rows]
+    groups = _memberships()
+    records = [_row_to_dict(r, groups) for r in rows]
     if state:
         records = [r for r in records if r["state"] == state]
     return records
@@ -213,6 +259,7 @@ def delete_record(record_id: int) -> None:
     with _lock:
         conn = connect()
         conn.execute("DELETE FROM records WHERE id = ?", (record_id,))
+        conn.execute("DELETE FROM group_records WHERE record_id = ?", (record_id,))
         conn.commit()
 
 
@@ -223,6 +270,7 @@ def stats() -> dict[str, Any]:
         "total": len(records),
         "collection": sum(1 for r in records if r["state"] in ("collection", "ready")),
         "for_sale": sum(1 for r in records if r["state"] == "for_sale"),
+        "away": sum(1 for r in records if r["state"] == "away"),
         "sold": sum(1 for r in records if r["state"] == "sold"),
         "collection_value": round(sum(r["suggested_price"] or 0 for r in unsold), 2),
         "sold_total": round(sum(r["sold_price"] or 0 for r in records if r["state"] == "sold"), 2),
