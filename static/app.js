@@ -326,6 +326,7 @@ async function renderHome() {
       <span class="spacer"></span>
       <a class="btn btn-chrome btn-small" href="#/groups">📦 Auctions, fairs &amp; collections</a>
       <a class="btn btn-chrome btn-small" href="#/print">🖨 Print a list</a>
+      <button class="btn btn-chrome btn-small" type="button" onclick="showWhatsNew()">🆕 What's new</button>
     </div>
     ${home.band === "rare" && shown.length ? `<p class="rare-note">⭐ These are the rare ones. Keep them out of the general auction and sell them on a specialist record site instead.</p>` : ""}
     ${shown.length ? jukeboxHTML(shown, home.sort) : emptyHTML(everything.length)}`;
@@ -2435,6 +2436,40 @@ async function checkVersion() {
   }
 }
 
+// ------------------------------------------------------------------ what's new
+const NEWS_ID = "2026-12-auctions";   // change this to show the popup again after the next big update
+function showWhatsNew() {
+  const box = openModal(`
+    <h2>🆕 New in Pete's Vinyl</h2>
+    <p>Hi Pete, here's what's new:</p>
+    <ul class="news-list">
+      <li><b>📦 Auctions and fairs.</b> Make one for each Cordy's auction or record fair (with its dates), then tick
+        records on the home screen and press <b>Check out to an auction or fair</b>. They get a purple badge and show
+        under the <b>Away</b> tab. You can set the date back, so a fair you've already been to can still go in.</li>
+      <li><b>After the sale,</b> open it from <b>Auctions, fairs &amp; collections</b> and go down the list:
+        <b>💰 Sold</b> (type the price), <b>🏠 Came home</b>, or <b>➡ Next sale</b> if Cordy's keep it for their
+        next auction. There's a box for Cordy's lot numbers, and <b>↩ Undo</b> if you press the wrong one.
+        Each record's page now shows where it's been.</li>
+      <li><b>Your "at Cordy's" records</b> have been put into an auction called
+        <i>"Cordy's auction (please add the date)"</i>. Open it, press edit, and give it its proper name and dates.</li>
+      <li><b>⭐ Collections.</b> Group records however you like (e.g. "Keepers"), and use <b>📦 Show</b> on the
+        home screen to see just one.</li>
+      <li><b>🎸 Genres.</b> Go to <b>⚙️ Settings</b> and press <b>🎸 Fill in genres from Discogs</b> once. It looks every record up on
+        Discogs in the background (about half an hour for 1000 records). Then use the <b>Genre</b> filter or
+        <b>Sort → By genre</b> on the home screen. The genre is also added to the Cordy's description.</li>
+      <li><b>🖨 Print a list.</b> Print your collection, or one auction or fair, with tick boxes for
+        <b>sold $____</b> and <b>came home</b>. Handy to take to a fair.</li>
+    </ul>
+    <p class="hint">You can see this again any time with the 🆕 What's new button on the home screen.</p>
+    <div class="row" style="margin-top:16px">
+      <button class="btn btn-green" data-ok>Got it</button>
+    </div>`);
+  box.querySelector("[data-ok]").onclick = closeModal;
+  box.querySelector("[data-ok]").focus({ preventScroll: true });
+  box.scrollTop = 0;   // start at the top, not at the button
+  store.set("pv.news", NEWS_ID);
+}
+
 (async function start() {
   checkVersion();
   try {
@@ -2444,4 +2479,11 @@ async function checkVersion() {
   refreshStats();
   refreshBackup();
   route();
+  if (store.get("pv.news") !== NEWS_ID) {
+    try {
+      const st = await api("/api/stats");
+      if ((st.total ?? 0) > 0) showWhatsNew();   // a brand-new library has nothing to explain yet
+      else store.set("pv.news", NEWS_ID);
+    } catch (_) { /* try again next time */ }
+  }
 })();

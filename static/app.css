@@ -664,3 +664,8 @@ body {
   .print-table tr { break-inside: avoid; }
   .print-table thead { display: table-header-group; }
 }
+
+/* What's new popup */
+.news-list { margin: 8px 0 0; padding-left: 20px; line-height: 1.45; }
+.news-list li { margin-bottom: 10px; }
+#modalBox:has(.news-list) { max-height: 90vh; overflow-y: auto; }
